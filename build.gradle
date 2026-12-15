@@ -13,6 +13,10 @@ repositories {
     mavenLocal()
     maven { url = 'https://maven.createmod.net' }
     maven {
+        url = 'https://maven.ithundxr.dev/snapshots'
+        content { includeGroup 'com.tterrag.registrate' }
+    }
+    maven {
         url = 'https://api.modrinth.com/maven'
         content { includeGroup 'maven.modrinth' }
     }
@@ -35,7 +39,7 @@ dependencies {
     implementation 'net.createmod.ponder:Ponder-NeoForge-1.21.1:1.0.56'
     implementation 'com.tterrag.registrate:Registrate:MC1.21-1.3.0+62'
     compileOnly 'dev.engine-room.flywheel:flywheel-neoforge-api-1.21.1:1.0.4'
-    runtimeOnly 'dev.engine-room.flywheel:flywheel-neoforge-1.21.1:1.0.4'
+    runtimeOnly 'dev.engine-room.flywheel:flywheel-neoforge-api-1.21.1:1.0.4'
 
     // Create Big Cannons 5.11.7 (NeoForge 1.21.1) from Modrinth's Maven
     implementation 'maven.modrinth:GWp4jCJj:bOiDu0LS'
