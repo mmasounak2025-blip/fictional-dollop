@@ -187,41 +187,7 @@ public class ChargeLoaderBlockEntity extends KineticBlockEntity implements MenuP
     }
 
     private static void take(RackInventory inv, int wanted, List<Integer> out, boolean cartridges) {
-        for (int s = 0; s < inv.getSlots() && out.size() < wanted; s++) {
-            ItemStack st = inv.getStackInSlot(s);
-            if (st.isEmpty() || !RackInventory.isPropellant(st) || RackInventory.isCartridge(st) != cartridges) continue;
-            for (int k = 0; k < st.getCount() && out.size() < wanted; k++) out.add(s);
-        }
-    }
-
-    private Analysis analyse(Level level) {
-        // --- rack
-        if (rackPos == null) return Analysis.of(LoaderStatus.NO_RACK);
-        if (!level.isLoaded(rackPos)) return Analysis.of(LoaderStatus.RACK_MISSING);
-        if (!isWithinRange(rackPos)) return Analysis.of(LoaderStatus.RACK_OUT_OF_RANGE);
-        if (!(level.getBlockEntity(rackPos) instanceof ChargeRackBlockEntity rackBe))
-            return Analysis.of(LoaderStatus.RACK_MISSING);
-        RackInventory rack = rackBe.getInventory();
-
-        // --- mount and cannon
-        if (mountPos == null) return Analysis.of(LoaderStatus.NO_LINK);
-        if (!level.isLoaded(mountPos)) return Analysis.of(LoaderStatus.MOUNT_MISSING);
-        if (!isWithinRange(mountPos)) return Analysis.of(LoaderStatus.OUT_OF_RANGE);
-
-        BlockEntity mountBe = level.getBlockEntity(mountPos);
-        if (!(mountBe instanceof ControlPitchContraption)) return Analysis.of(LoaderStatus.MOUNT_MISSING);
-
-        PitchOrientedContraptionEntity entity = CannonAccess.findContraption(level, mountBe);
-        if (entity == null || !entity.isAlive()) return Analysis.of(LoaderStatus.NOT_ASSEMBLED);
-        if (!(entity.getContraption() instanceof MountedBigCannonContraption cannon) || cannon.isDropMortar())
-            return Analysis.of(LoaderStatus.NOT_BIG_CANNON);
-
-        Direction dir = cannon.initialOrientation();
-        BlockPos start = CannonAccess.startPos(cannon);
-        if (start == null) return Analysis.of(LoaderStatus.NOT_BIG_CANNON);
-
-        // Walk the barrel exactly the way Create Big Cannons does when it fires.
-        List<BlockPos> chain = new ArrayList<>();
+        for (int s = 0; s  chain = new ArrayList<>();
         BlockPos p = start;
         while (cannon.presentBlockEntities.get(p) instanceof IBigCannonBlockEntity cbe) {
             if (!cbe.cannonBehavior().block().state().isAir()) return Analysis.of(LoaderStatus.CANNON_NOT_EMPTY);
@@ -239,107 +205,92 @@ public class ChargeLoaderBlockEntity extends KineticBlockEntity implements MenuP
         take(rack, wanted, slots, true);
         if (slots.size() < wanted) return Analysis.of(LoaderStatus.NO_PROPELLANT);
         long cartridges = slots.stream().filter(s -> RackInventory.isCartridge(rack.getStackInSlot(s))).count();
-        if (cartridges > 1) return Analysis.of(LoaderStatus.BAD_PROPELLANT);
-        // In the barrel a big cartridge has to sit closest to the breech, as CBC requires.
-        slots.sort((x, y) -> Boolean.compare(!RackInventory.isCartridge(rack.getStackInSlot(x)),
-                !RackInventory.isCartridge(rack.getStackInSlot(y))));
-
-        int shellSlot = -1;
-        for (int s = 0; s < rack.getSlots(); s++) {
-            ItemStack st = rack.getStackInSlot(s);
-            if (!st.isEmpty() && RackInventory.isShell(st)) {
-                shellSlot = s;
-                break;
-            }
-        }
-        if (shellSlot < 0) return Analysis.of(LoaderStatus.NO_SHELL);
-        Block shellBlock = Block.byItem(rack.getStackInSlot(shellSlot).getItem());
-        if (shellBlock instanceof ProjectileBlock<?> pb && pb.getExpectedSize() != 1)
-            return Analysis.of(LoaderStatus.BAD_SHELL);
-
-        return new Analysis(LoaderStatus.READY, new Plan(entity, cannon, dir, chain, rack, slots, shellSlot));
-    }
-
-    // ------------------------------------------------------------------ loading
-
-    /** Re-checks everything, then writes the charges and the shell into the cannon and takes them from the rack. */
-    private boolean perform(Level level) {
-        Analysis fresh = analyse(level);
-        if (fresh.status != LoaderStatus.READY || fresh.plan == null) return false;
-        Plan plan = fresh.plan;
-        RackInventory rack = plan.rack();
-        int n = plan.charges();
-
-        List<StructureBlockInfo> infos = new ArrayList<>(n + 1);
-        try {
-            for (int i = 0; i < n; i++) {
-                ItemStack st = rack.getStackInSlot(plan.propellantSlots().get(i)).copyWithCount(1);
-                BigCannonMunitionBlock m = (BigCannonMunitionBlock) Block.byItem(st.getItem());
-                infos.add(m.getHandloadingInfo(st, plan.chain().get(i), plan.dir()));
-            }
-            ItemStack shell = rack.getStackInSlot(plan.shellSlot()).copyWithCount(1);
-            BigCannonMunitionBlock sm = (BigCannonMunitionBlock) Block.byItem(shell.getItem());
-            infos.add(sm.getHandloadingInfo(shell, plan.chain().get(n), plan.dir()));
-        } catch (RuntimeException e) {
-            ChargeLoaderMod.LOGGER.warn("Could not turn stored items into cannon munitions", e);
-            return false;
-        }
-
-        // Validate everything first so we never half-load a cannon.
-        for (int i = 0; i <= n; i++) {
-            IBigCannonBlockEntity cbe = (IBigCannonBlockEntity) plan.cannon().presentBlockEntities.get(plan.chain().get(i));
-            if (cbe == null || !cbe.cannonBehavior().canLoadBlock(infos.get(i))) return false;
-        }
-
-        Set<BlockPos> changed = new HashSet<>();
-        for (int i = 0; i <= n; i++) {
-            BlockPos pos = plan.chain().get(i);
-            IBigCannonBlockEntity cbe = (IBigCannonBlockEntity) plan.cannon().presentBlockEntities.get(pos);
-            cbe.cannonBehavior().loadBlock(infos.get(i));
-            changed.add(pos);
-        }
-        for (int slot : plan.propellantSlots()) rack.extractItem(slot, 1, false);
-        rack.extractItem(plan.shellSlot(), 1, false);
-
-        BigCannonBlock.writeAndSyncMultipleBlockData(changed, plan.entity(), plan.cannon());
-
-        var sound = infos.get(n).state().getSoundType();
-        level.playSound(null, worldPosition, sound.getPlaceSound(), SoundSource.BLOCKS, 1.0f, 0.7f);
-        setChanged();
-        return true;
-    }
-
-    // ------------------------------------------------------------------ saving
-
-    @Override
-    protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
-        super.write(tag, registries, clientPacket);
-        tag.putInt("TargetCharges", targetCharges);
-        tag.putFloat("Progress", progress);
-        if (rackPos != null) tag.putLong("RackPos", rackPos.asLong());
-        if (mountPos != null) tag.putLong("MountPos", mountPos.asLong());
-    }
-
-    @Override
-    protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
-        super.read(tag, registries, clientPacket);
-        targetCharges = tag.contains("TargetCharges") ? Mth.clamp(tag.getInt("TargetCharges"), 1, MAX_CHARGES) : 1;
-        progress = tag.getFloat("Progress");
-        rackPos = tag.contains("RackPos") ? BlockPos.of(tag.getLong("RackPos")) : null;
-        mountPos = tag.contains("MountPos") ? BlockPos.of(tag.getLong("MountPos")) : null;
-        cached = null;
-    }
-
-    // ------------------------------------------------------------------ menu
-
-    @Override
-    public Component getDisplayName() {
-        return Component.translatable("container.chargeloader.charge_loader");
-    }
-
-    @Nullable
-    @Override
-    public AbstractContainerMenu createMenu(int id, Inventory playerInventory, Player player) {
-        return new ChargeLoaderMenu(id, playerInventory, this);
-    }
+if (cartridges > 1) return Analysis.of(LoaderStatus.BAD_PROPELLANT);
+// In the barrel a big cartridge has to sit closest to the breech, as CBC requires.
+slots.sort((x, y) -> Boolean.compare(!RackInventory.isCartridge(rack.getStackInSlot(x)),
+!RackInventory.isCartridge(rack.getStackInSlot(y))));
+int shellSlot = -1;
+for (int s = 0; s < rack.getSlots(); s++) {
+ItemStack st = rack.getStackInSlot(s);
+if (!st.isEmpty() && RackInventory.isShell(st)) {
+shellSlot = s;
+break;
+}
+}
+if (shellSlot < 0) return Analysis.of(LoaderStatus.NO_SHELL);
+Block shellBlock = Block.byItem(rack.getStackInSlot(shellSlot).getItem());
+if (shellBlock instanceof ProjectileBlock<?> pb && pb.getExpectedSize() != 1)
+return Analysis.of(LoaderStatus.BAD_SHELL);
+return new Analysis(LoaderStatus.READY, new Plan(entity, cannon, dir, chain, rack, slots, shellSlot));
+}
+// ------------------------------------------------------------------ loading
+/** Re-checks everything, then writes the charges and the shell into the cannon and takes them from the rack. */
+private boolean perform(Level level) {
+Analysis fresh = analyse(level);
+if (fresh.status != LoaderStatus.READY || fresh.plan == null) return false;
+Plan plan = fresh.plan;
+RackInventory rack = plan.rack();
+int n = plan.charges();
+List infos = new ArrayList<>(n + 1);
+try {
+for (int i = 0; i < n; i++) {
+ItemStack st = rack.getStackInSlot(plan.propellantSlots().get(i)).copyWithCount(1);
+BigCannonMunitionBlock m = (BigCannonMunitionBlock) Block.byItem(st.getItem());
+infos.add(m.getHandloadingInfo(st, plan.chain().get(i), plan.dir(), level.registryAccess()));
+}
+ItemStack shell = rack.getStackInSlot(plan.shellSlot()).copyWithCount(1);
+BigCannonMunitionBlock sm = (BigCannonMunitionBlock) Block.byItem(shell.getItem());
+infos.add(sm.getHandloadingInfo(shell, plan.chain().get(n), plan.dir(), level.registryAccess()));
+} catch (RuntimeException e) {
+ChargeLoaderMod.LOGGER.warn("Could not turn stored items into cannon munitions", e);
+return false;
+}
+// Validate everything first so we never half-load a cannon.
+for (int i = 0; i <= n; i++) {
+IBigCannonBlockEntity cbe = (IBigCannonBlockEntity) plan.cannon().presentBlockEntities.get(plan.chain().get(i));
+if (cbe == null || !cbe.cannonBehavior().canLoadBlock(infos.get(i))) return false;
+}
+Set changed = new HashSet<>();
+for (int i = 0; i <= n; i++) {
+BlockPos pos = plan.chain().get(i);
+IBigCannonBlockEntity cbe = (IBigCannonBlockEntity) plan.cannon().presentBlockEntities.get(pos);
+cbe.cannonBehavior().loadBlock(infos.get(i));
+changed.add(pos);
+}
+for (int slot : plan.propellantSlots()) rack.extractItem(slot, 1, false);
+rack.extractItem(plan.shellSlot(), 1, false);
+BigCannonBlock.writeAndSyncMultipleBlockData(changed, plan.entity(), plan.cannon());
+var sound = infos.get(n).state().getSoundType();
+level.playSound(null, worldPosition, sound.getPlaceSound(), SoundSource.BLOCKS, 1.0f, 0.7f);
+setChanged();
+return true;
+}
+// ------------------------------------------------------------------ saving
+@Override
+protected void write(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
+super.write(tag, registries, clientPacket);
+tag.putInt("TargetCharges", targetCharges);
+tag.putFloat("Progress", progress);
+if (rackPos != null) tag.putLong("RackPos", rackPos.asLong());
+if (mountPos != null) tag.putLong("MountPos", mountPos.asLong());
+}
+@Override
+protected void read(CompoundTag tag, HolderLookup.Provider registries, boolean clientPacket) {
+super.read(tag, registries, clientPacket);
+targetCharges = tag.contains("TargetCharges") ? Mth.clamp(tag.getInt("TargetCharges"), 1, MAX_CHARGES) : 1;
+progress = tag.getFloat("Progress");
+rackPos = tag.contains("RackPos") ? BlockPos.of(tag.getLong("RackPos")) : null;
+mountPos = tag.contains("MountPos") ? BlockPos.of(tag.getLong("MountPos")) : null;
+cached = null;
+}
+// ------------------------------------------------------------------ menu
+@Override
+public Component getDisplayName() {
+return Component.translatable("container.chargeloader.charge_loader");
+}
+@Nullable
+@Override
+public AbstractContainerMenu createMenu(int id, Inventory playerInventory, Player player) {
+return new ChargeLoaderMenu(id, playerInventory, this);
+}
 }
